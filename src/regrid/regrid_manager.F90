@@ -30,7 +30,6 @@ module regrid_manager_mod
   use regrid_base_mod,     only : regridder_t, regrid_spec_t, regrid_fill_t, neighbor_fill, &
                                   NAME_LEN, MAX_METHODS
   use regrid_registry_mod, only : regrid_create
-  use coupler_trace_mod,   only : trace_enter, trace_exit
 
   implicit none
   private
@@ -39,8 +38,6 @@ module regrid_manager_mod
   public :: regrid_spec
 
   integer, parameter :: MAX_ROUTES = 32
-  !> Tamanho do nome da região de tempo de uma interpolação (trace_label)
-  integer, parameter :: TRACE_LABEL_LEN = 160
 
   !> Rota: um esquema próprio (r) ou, se o setup falhou e havia rota de
   !! reserva, um apelido (alias) para outra rota já criada. spec é a
@@ -183,58 +180,6 @@ contains
     call log_report(line)
   end subroutine report_route
 
-  !> @brief Interpola pela rota (apply_route), dentro de uma região de tempo
-  !! do perfil do ESMF com o nome da rota e dos campos (trace_label). Com
-  !! ESMF_RUNTIME_PROFILE=ON, o perfil mostra o custo de cada campo em cada
-  !! rota; sem ele, a região não custa nada. Os argumentos são os de
-  !! apply_route.
-  !! @param[inout] this        rotas do componente
-  !! @param[in]    name        nome da rota
-  !! @param[inout] src         campo de origem
-  !! @param[inout] dst         campo de destino
-  !! @param[out]   rc          código de retorno
-  !! @param[in]    zero_total  ver apply_route
-  !! @param[in]    fill        ver apply_route
-  !! @param[out]   n_invalid   ver apply_route
-  !! @param[out]   n_left      ver apply_route
-  subroutine apply(this, name, src, dst, rc, zero_total, fill, n_invalid, n_left)
-    class(regrid_manager_t), intent(inout) :: this
-    character(len=*),        intent(in)    :: name
-    type(ESMF_Field),        intent(inout) :: src, dst
-    integer,                 intent(out)   :: rc
-    logical, optional,       intent(in)    :: zero_total
-    type(regrid_fill_t), optional, intent(in)  :: fill
-    integer,             optional, intent(out) :: n_invalid, n_left
-
-    character(len=TRACE_LABEL_LEN) :: label
-
-    label = trace_label(name, src, dst)
-    call trace_enter(label)
-    call apply_route(this, name, src, dst, rc, zero_total, fill, n_invalid, n_left)
-    call trace_exit(label)
-  end subroutine apply
-
-  !> @brief Nome da região de tempo de uma interpolação:
-  !! 'regrid:<rota>:<origem>><destino>', com os nomes dos campos no ESMF.
-  !! Sem o nome de um campo, fica '?' no lugar dele.
-  !! @param[in] name  nome da rota
-  !! @param[in] src   campo de origem
-  !! @param[in] dst   campo de destino
-  function trace_label(name, src, dst) result(label)
-    character(len=*), intent(in) :: name
-    type(ESMF_Field), intent(in) :: src, dst
-    character(len=TRACE_LABEL_LEN) :: label
-
-    character(len=ESMF_MAXSTR) :: src_name, dst_name
-    integer :: rc
-
-    call ESMF_FieldGet(src, name=src_name, rc=rc)
-    if (rc /= ESMF_SUCCESS) src_name = '?'
-    call ESMF_FieldGet(dst, name=dst_name, rc=rc)
-    if (rc /= ESMF_SUCCESS) dst_name = '?'
-    label = 'regrid:'//trim(name)//':'//trim(src_name)//'>'//trim(dst_name)
-  end function trace_label
-
   !> @brief Interpola pela rota, nesta ordem (a das etapas de ROUTES, em cpl_map):
   !! interpolação, preenchimento por vizinhança (spec%fill, etapa completar)
   !! e troca de NaN (spec%nan_replace). As três usam a configuração da rota
@@ -248,7 +193,7 @@ contains
   !!                         somados nos DEs locais; -1 se não houve
   !!                         preenchimento (desligado, falha ou nenhum DE)
   !! @param[out] n_left      pontos que ficaram com o valor fixo; -1 idem
-  subroutine apply_route(this, name, src, dst, rc, zero_total, fill, n_invalid, n_left)
+  subroutine apply(this, name, src, dst, rc, zero_total, fill, n_invalid, n_left)
     class(regrid_manager_t), intent(inout) :: this
     character(len=*),        intent(in)    :: name
     type(ESMF_Field),        intent(inout) :: src, dst
@@ -285,7 +230,7 @@ contains
     end if
     if (this%routes(k_requested)%spec%nan_replace) &
       call replace_nan(dst, this%routes(k_requested)%spec%nan_value, rc)
-  end subroutine apply_route
+  end subroutine apply
 
   !> @brief Preenchimento por vizinhança do destino, em cada DE local (sem troca de
   !! halo), com as contagens somadas nos DEs; -1 nas duas se não há DE local.

@@ -28,7 +28,6 @@ module MED_cap_MONAN_mod
                             ADVERTISE_PROVIDES_GRID
   use mom6_supergrid_mod, only : mom6_supergrid_dims
   use coupler_log_mod, only: COMP_MED, log_info, log_debug, log_debug_enabled
-  use coupler_trace_mod, only: trace_enter, trace_exit
   use coupler_config_mod, only: cfg_docn_nx, cfg_docn_ny,         &
                                   cfg_ocn_model, cfg_mom6_mesh_ocn, &
                                   cfg_atm_model, cfg_atm_boundary,  &
@@ -395,13 +394,6 @@ contains
   !! apply_native_fluxes, deliver (med_exchange: exportação e carimbo de
   !! tempo), log_ice_export (med_diag, com log_level='debug') e
   !! med_write_import_fields.
-  !!
-  !! As etapas com comunicação, interpolação ou escrita ficam numa região de
-  !! tempo 'MED:<etapa>' (coupler_trace), que o perfil do ESMF mede quando
-  !! ESMF_RUNTIME_PROFILE=ON; as interpolações de cada campo aparecem dentro
-  !! delas, como 'regrid:<rota>:<origem>><destino>'. As etapas só locais
-  !! (zero_med_fluxes, ice_fraction_without_sis2, apply_native_fluxes)
-  !! ficam no tempo próprio de '[MED] RunPhase1'.
   !! @param[inout] gcomp  componente do mediador
   !! @param[out]   rc     código de retorno
   subroutine MediatorAdvance(gcomp, rc)
@@ -483,23 +475,19 @@ contains
     call zero_med_fluxes(is, rc)
 
     ! 1 e 2. FORÇANTES ATMOSFÉRICOS: MPAS (primário) ou DATM (fallback)
-    call trace_enter('MED:get_atm_forcing')
     call get_atm_forcing(is, importState, uas, vas, tas, shum, psl, swdn, lwdn, &
                          rain, snow, shum_local, snow_local,                     &
                          sen_mpas, lat_mpas, taux_mpas, tauy_mpas, proceed, rc)
-    call trace_exit('MED:get_atm_forcing')
     if (.not. proceed) return
 
     i1 = lbound(uas,1); i2 = ubound(uas,1)
     j1 = lbound(uas,2); j2 = ubound(uas,2)
 
     ! Forçantes reunidos na grade ATM global em todos os PETs do mediador
-    call trace_enter('MED:gather_atm_forcing')
     call gather_atm_forcing(uas, vas, tas, psl, swdn, lwdn, rain, shum, snow, &
                             i1, i2, j1, j2, is%par%comm,                       &
                             uas_g, vas_g, tas_g, psl_g, swdn_g, lwdn_g,        &
                             rain_g, shum_g, snow_g, is%run%first_forcing_summary, rc)
-    call trace_exit('MED:gather_atm_forcing')
 
     ! Os arrays globais cobrem 1..ATM_NX, 1..ATM_NY; os campos internos
     ! (is%ocn_flx%*, is%ice%* etc.) tem os limites LOCAIS da DE do PET. O
@@ -508,16 +496,12 @@ contains
 
     ! 3. Campos do oceano e do gelo na malha de fluxo: fase
     ! go_to_flux_grid (med_exchange)
-    call trace_enter('MED:go_to_flux_grid')
     call go_to_flux_grid(is, importState, clock, rc)
-    call trace_exit('MED:go_to_flux_grid')
 
     ! 4. CALCULAR BULK NCAR: delegado ao módulo med_bulk_ncar_mod
-    call trace_enter('MED:compute_fluxes')
     call compute_fluxes(is, &
                         uas_g, vas_g, tas_g, psl_g, swdn_g, lwdn_g, rain_g, shum_g, snow_g, &
                         i1, i2, j1, j2, clock, rc)
-    call trace_exit('MED:compute_fluxes')
     if (ESMF_LogFoundError(rcToCheck=rc, msg='MED: calc_bulk_ncar falhou', &
       line=__LINE__, file=__FILE__)) return
 
@@ -550,9 +534,7 @@ contains
     ! A exportação e o carimbo de tempo dos campos exportados formam a fase
     ! deliver (med_exchange); com use_med_to_mpas, o exportState recebe
     ! depois o tempo atual do relógio.
-    call trace_enter('MED:deliver')
     call deliver(is, importState, exportState, clock, stampTime, rc)
-    call trace_exit('MED:deliver')
     if (allocated(uas_g)) deallocate(uas_g)
     if (allocated(vas_g)) deallocate(vas_g)
     if (allocated(tas_g)) deallocate(tas_g)
@@ -568,9 +550,7 @@ contains
     ! Si_ifrac como sai do mediador (etapa 4 das somas de bits)
     if (log_debug_enabled()) call log_ice_export(exportState)
 
-    call trace_enter('MED:write_import_fields')
     call med_write_import_fields(exportState, stampTime, is, rc)
-    call trace_exit('MED:write_import_fields')
     if (rc /= ESMF_SUCCESS) rc = ESMF_SUCCESS  ! não-fatal
     ! Liberar arrays temporários de defaults (se alocados)
     if (associated(shum_local)) then
