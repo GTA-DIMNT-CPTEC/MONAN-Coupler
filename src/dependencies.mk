@@ -7,6 +7,7 @@
 $(OBJDIR)/cap_common.o: $(OBJDIR)/coupler_utils.o
 $(OBJDIR)/coupler_config.o: $(OBJDIR)/coupler_utils.o
 $(OBJDIR)/coupler_log.o: $(OBJDIR)/coupler_config.o
+$(OBJDIR)/coupler_trace.o: $(OBJDIR)/coupler_log.o
 $(OBJDIR)/cpl_check.o: $(OBJDIR)/coupler_log.o $(OBJDIR)/coupler_utils.o $(OBJDIR)/cpl_fields.o $(OBJDIR)/cpl_map.o
 $(OBJDIR)/cpl_grids.o: $(OBJDIR)/coupler_utils.o $(OBJDIR)/mom6_supergrid.o
 $(OBJDIR)/cpl_map.o: $(OBJDIR)/coupler_config.o $(OBJDIR)/coupler_constants.o $(OBJDIR)/cpl_fields.o $(OBJDIR)/regrid_base.o
@@ -18,7 +19,7 @@ $(OBJDIR)/driver_layout.o: $(OBJDIR)/coupler_utils.o
 $(OBJDIR)/esm.o: $(OBJDIR)/coupler_config.o $(OBJDIR)/coupler_log.o $(OBJDIR)/coupler_utils.o $(OBJDIR)/cpl_check.o $(OBJDIR)/cpl_map.o $(OBJDIR)/DOCN_cap.o $(OBJDIR)/driver_layout.o $(OBJDIR)/MED_cap.o $(OBJDIR)/mom_cap_MONAN.o $(OBJDIR)/mpas_cap_MONAN.o $(OBJDIR)/run_sequences.o $(OBJDIR)/sis_cap_MONAN.o
 $(OBJDIR)/esmApp.o: $(OBJDIR)/coupler_config.o $(OBJDIR)/coupler_utils.o $(OBJDIR)/esm.o
 $(OBJDIR)/med_bulk_ncar.o: $(OBJDIR)/coupler_config.o $(OBJDIR)/coupler_constants.o $(OBJDIR)/coupler_log.o $(OBJDIR)/med_cap_types.o $(OBJDIR)/med_diag.o
-$(OBJDIR)/MED_cap.o: $(OBJDIR)/cap_common.o $(OBJDIR)/coupler_config.o $(OBJDIR)/coupler_constants.o $(OBJDIR)/coupler_log.o $(OBJDIR)/coupler_utils.o $(OBJDIR)/cpl_fields.o $(OBJDIR)/cpl_map.o $(OBJDIR)/med_cap_netcdf.o $(OBJDIR)/med_cap_types.o $(OBJDIR)/med_diag.o $(OBJDIR)/med_exchange.o $(OBJDIR)/med_flux.o $(OBJDIR)/med_init.o $(OBJDIR)/mom6_supergrid.o
+$(OBJDIR)/MED_cap.o: $(OBJDIR)/cap_common.o $(OBJDIR)/coupler_config.o $(OBJDIR)/coupler_constants.o $(OBJDIR)/coupler_log.o $(OBJDIR)/coupler_trace.o $(OBJDIR)/coupler_utils.o $(OBJDIR)/cpl_fields.o $(OBJDIR)/cpl_map.o $(OBJDIR)/med_cap_netcdf.o $(OBJDIR)/med_cap_types.o $(OBJDIR)/med_diag.o $(OBJDIR)/med_exchange.o $(OBJDIR)/med_flux.o $(OBJDIR)/med_init.o $(OBJDIR)/mom6_supergrid.o
 $(OBJDIR)/med_cap_methods.o: $(OBJDIR)/coupler_config.o $(OBJDIR)/coupler_utils.o $(OBJDIR)/cpl_map.o $(OBJDIR)/med_cap_types.o $(OBJDIR)/regrid_base.o $(OBJDIR)/regrid_manager.o
 $(OBJDIR)/med_cap_netcdf.o: $(OBJDIR)/coupler_constants.o $(OBJDIR)/coupler_log.o $(OBJDIR)/cpl_fields.o $(OBJDIR)/med_cap_types.o $(OBJDIR)/nc_writer.o
 $(OBJDIR)/med_cap_types.o: $(OBJDIR)/coupler_constants.o $(OBJDIR)/cpl_fields.o $(OBJDIR)/regrid_manager.o
@@ -48,7 +49,7 @@ $(OBJDIR)/ocn_data_reader.o: $(OBJDIR)/coupler_config.o $(OBJDIR)/coupler_log.o 
 $(OBJDIR)/regrid_base.o: $(OBJDIR)/coupler_log.o
 $(OBJDIR)/regrid_esmf.o: $(OBJDIR)/coupler_log.o $(OBJDIR)/regrid_base.o
 $(OBJDIR)/regrid_idw.o: $(OBJDIR)/coupler_constants.o $(OBJDIR)/coupler_log.o $(OBJDIR)/regrid_base.o $(OBJDIR)/regrid_weights_base.o
-$(OBJDIR)/regrid_manager.o: $(OBJDIR)/coupler_log.o $(OBJDIR)/regrid_base.o $(OBJDIR)/regrid_registry.o
+$(OBJDIR)/regrid_manager.o: $(OBJDIR)/coupler_log.o $(OBJDIR)/coupler_trace.o $(OBJDIR)/regrid_base.o $(OBJDIR)/regrid_registry.o
 $(OBJDIR)/regrid_mpassit.o: $(OBJDIR)/coupler_constants.o $(OBJDIR)/coupler_log.o $(OBJDIR)/regrid_base.o $(OBJDIR)/regrid_esmf.o
 $(OBJDIR)/regrid_registry.o: $(OBJDIR)/coupler_log.o $(OBJDIR)/regrid_base.o $(OBJDIR)/regrid_schemes.o
 $(OBJDIR)/regrid_schemes.o: $(OBJDIR)/regrid_base.o $(OBJDIR)/regrid_esmf.o $(OBJDIR)/regrid_idw.o $(OBJDIR)/regrid_mpassit.o $(OBJDIR)/regrid_weights.o
