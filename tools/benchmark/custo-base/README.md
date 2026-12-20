@@ -3,7 +3,7 @@
 INPE / CGCT / DIMNT, Grupo de Trabalho para Acoplamento de Modelos.
 MONAN-A 2.0 (MPAS 8.3.1) com MOM6 e SIS2, NUOPC/ESMF 8.9.1.
 
-Versão 0.1 (20/12/2026), primeira versão, ainda não executada na Jaci. As suposições que precisam ser conferidas na primeira execução estão marcadas como **S1** a **S7** (seção 6).
+Versão 0.2 (20/12/2026), ainda não executada na Jaci. A 0.2 acrescenta as regiões de tempo do mediador (seção 5). As suposições que precisam ser conferidas na primeira execução estão marcadas como **S1** a **S8** (seção 6).
 
 ## 1. Para que serve
 
@@ -108,13 +108,38 @@ Saídas em `bench-custo-base/`:
 
 O perfil do ESMF mede apenas as fases dos componentes e dos conectores, algumas centenas de regiões por passo, e o acréscimo esperado é pequeno. Para confirmar, compare o tempo de job de C1 com a referência sem perfil de 24/09/2026 (128 + 20 + 4, 158 s de job, `docs/uso-analisa-balanceamento.md`, seção 9.1). Diferença acima de alguns segundos indica que o perfil interfere, e nesse caso use `ESMF_RUNTIME_PROFILE_OUTPUT=SUMMARY` (sem os arquivos por PET).
 
-## 5. O que esta versão não mede
+## 5. Custo por etapa e por campo dentro do mediador
+
+Desde a versão 0.2, o acoplador marca regiões de tempo dentro do mediador (`src/shared/coupler_trace.F90`). Com `ESMF_RUNTIME_PROFILE=ON`, elas aparecem no `ESMF_Profile.summary` aninhadas em `[MED] RunPhase1`:
+
+```
+[MED] RunPhase1
+  MED:get_atm_forcing
+  MED:gather_atm_forcing            reunião da forçante na grade global (MPI)
+  MED:go_to_flux_grid               oceano e gelo na malha de fluxo
+    regrid:ocn2atm_sst:So_t>...     uma região por campo interpolado
+    regrid:ocn2atm:So_u>...
+  MED:compute_fluxes                física bulk NCAR
+  MED:deliver                       exportação para o oceano e a atmosfera
+    regrid:atm2ocn:Foxx_taux>...
+  MED:write_import_fields           diagnóstico NetCDF
+```
+
+Toda interpolação feita por uma rota do mediador (`regrid_manager%apply`) ganha a sua região, com o nome da rota e dos campos de origem e destino no ESMF. O extrator soma essas regiões por nome, só dentro das fases Run (as da inicialização ficam de fora), e escreve as seções 4 (etapas do mediador, com a fração do tempo do MED) e 5 (interpolações por campo) do `custo_base.md`.
+
+As etapas só locais (`zero_med_fluxes`, `ice_fraction_without_sis2`, `apply_native_fluxes`) não têm região própria: ficam no tempo próprio de `[MED] RunPhase1`, junto com o trabalho do NUOPC em torno da fase. Isso mantém o `MediatorAdvance` abaixo de 100 linhas de código.
+
+**Exige um binário compilado com essa instrumentação.** Sem ela, as seções 4 e 5 do relatório dizem que não há regiões no perfil, e o resto do relatório não muda.
+
+**Resultados.** As regiões só medem tempo: não tocam em campos nem em comunicação. A rodada deve sair idêntica bit a bit à linha de base, o que precisa ser confirmado uma vez na Jaci (`tools/dev/valida_rodada.bash`) antes de usar o binário no benchmark.
+
+### 5.1 O que ainda não se mede
 
 | Lacuna | Por quê | Como resolver |
 | --- | --- | --- |
-| custo por campo dentro do **mediador** | o perfil do ESMF vê o MED como uma fase só; regrid interno, bulk NCAR e extrapolação não aparecem separados | regiões `ESMF_TraceRegionEnter`/`Exit` no código do mediador (alteração de código, a decidir) |
 | custo por campo **medido** nos conectores | o conector do NUOPC executa a lista inteira numa só operação | experimento com a lista de campos reduzida, ou aceitar a estimativa proporcional (S6) |
-| partes do cap da atmosfera (binning, `inject_ocean_cells`) | o cap é uma fase só no perfil | regiões de trace no cap (alteração de código, a decidir) |
+| partes do cap da atmosfera (binning, `inject_ocean_cells`) | o cap é uma fase só no perfil | regiões do `coupler_trace` no cap, do mesmo modo que no mediador |
+| campos dentro da física bulk | `compute_fluxes` calcula todos os fluxos juntos | não se separa: o custo da física é por etapa |
 | custo de memória | fora do escopo desta versão | `qstat -x -f <job> \| grep resources_used.mem` nos dois jobs |
 
 ## 6. Suposições a conferir
@@ -128,6 +153,7 @@ O perfil do ESMF mede apenas as fases dos componentes e dos conectores, algumas 
 | S5 | o `ESMF_Profile.summary` do ESMF 8.9.1 tem cabeçalho `Region ... Count ... Mean (s) ... Max (s) ...`, profundidade pela indentação, e as regiões dos componentes se chamam `[MPAS] RunPhase1`, `[MPAS-TO-MED] RunPhase1` etc.; `Max (s)` é o total do PET mais lento | `extrai_custo_base.py` | abrir o primeiro `ESMF_Profile.summary` real e o `custo_base_regioes.csv` |
 | S6 | todos os campos de um conector custam o mesmo (todos 2D, bilineares, entre o mesmo par de grades) | `extrai_custo_base.py` | listar os métodos no relatório dos conectores do PET 0 |
 | S7 | o `time integration` do MPAS em C1 é comparável ao de C0, apesar de o cap chamar o núcleo em blocos de 60 passos | `extrai_custo_base.py` | a tabela de timers do `log.atmosphere.0000.out` de C1 aparece em `custo_base.json` (`timers_mpas_c1`) |
+| S8 | as regiões do `coupler_trace` aparecem no summary aninhadas na fase do componente, com o nome exato passado a `ESMF_TraceRegionEnter` | `extrai_custo_base.py` | procurar `MED:` e `regrid:` no `custo_base_regioes.csv` |
 
 ## 7. Arquivos
 

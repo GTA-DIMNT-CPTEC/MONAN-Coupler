@@ -46,7 +46,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-VERSAO = "0.1"
+VERSAO = "0.2"
 
 # ---------------------------------------------------------------------------
 # Perfil do ESMF
@@ -68,6 +68,7 @@ class Regiao:
     profundidade: int
     valores: Dict[str, float]
     pai: Optional[str] = None
+    caminho: Tuple[str, ...] = ()
 
     @property
     def comp(self) -> Optional[str]:
@@ -115,8 +116,9 @@ def le_perfil_esmf(path: Path) -> Tuple[List[str], List[Regiao]]:
         while pilha and pilha[-1][0] >= prof:
             pilha.pop()
         pai = pilha[-1][1] if pilha else None
+        caminho = tuple(n for _p, n in pilha)
         pilha.append((prof, nome))
-        regioes.append(Regiao(nome, prof, dict(zip(colunas[1:], nums)), pai))
+        regioes.append(Regiao(nome, prof, dict(zip(colunas[1:], nums)), pai, caminho))
     if not colunas:
         raise ValueError(f"{path}: cabeçalho 'Region' não encontrado")
     return colunas, regioes
@@ -184,6 +186,44 @@ def soma_run(fases: List[CustoFase]) -> Tuple[float, float]:
 def soma_init(fases: List[CustoFase]) -> float:
     return sum((f.total_max_s or 0.0) for f in fases
                if f.fase.lower().startswith(("initializephase", "initialize")))
+
+
+# ---------------------------------------------------------------------------
+# Regiões do coupler_trace (src/shared/coupler_trace.F90)
+# ---------------------------------------------------------------------------
+# 'MED:<etapa>'                 etapas do MediatorAdvance
+# 'regrid:<rota>:<orig>><dest>' cada interpolação de campo (regrid_manager)
+# Só contam as que estão dentro de uma fase Run; as da inicialização
+# (primeira SST, máscara de terra) ficam de fora do custo por troca.
+
+def _dentro_de_run(r: Regiao) -> bool:
+    return any("runphase" in n.lower() for n in r.caminho)
+
+
+def regioes_trace(regioes: List[Regiao], prefixo: str) -> List[Dict]:
+    """Soma, por nome, as regiões com o prefixo dentro de fases Run."""
+    acum: Dict[str, Dict] = {}
+    for r in regioes:
+        if not r.nome.startswith(prefixo) or not _dentro_de_run(r):
+            continue
+        t = _valor(r, "Max (s)", "Max") or 0.0
+        n = _valor(r, "Count") or 0.0
+        e = acum.setdefault(r.nome, {"regiao": r.nome, "tempo_s": 0.0, "chamadas": 0.0,
+                                     "dentro_de": set()})
+        e["tempo_s"] += t
+        e["chamadas"] += n
+        mae = next((x for x in reversed(r.caminho) if x.startswith("MED:")), r.pai or "")
+        e["dentro_de"].add(mae)
+    out = []
+    for e in acum.values():
+        e["por_chamada_s"] = e["tempo_s"] / e["chamadas"] if e["chamadas"] else None
+        e["dentro_de"] = ", ".join(sorted(e["dentro_de"]))
+        if e["regiao"].startswith("regrid:"):
+            partes = e["regiao"].split(":", 2)
+            e["rota"] = partes[1] if len(partes) > 1 else "?"
+            e["campos"] = partes[2] if len(partes) > 2 else "?"
+        out.append(e)
+    return sorted(out, key=lambda x: -x["tempo_s"])
 
 
 # ---------------------------------------------------------------------------
@@ -349,6 +389,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         else:
             linhas_comp.append(reg)
 
+    etapas_med = regioes_trace(regioes, "MED:")
+    interp = regioes_trace(regioes, "regrid:")
+
     # ---- C1: balanceamento (logs ESMF)
     bal: Dict = {}
     if not a.sem_balanceamento:
@@ -398,6 +441,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         "decomposicao": decomp,
         "componentes_c1": linhas_comp,
         "conectores_c1": linhas_con,
+        "etapas_med_c1": etapas_med,
+        "interpolacoes_c1": interp,
         "balanceamento_c1": bal,
         "timers_mpas_c0": {k: v[0] for k, v in timers_c0.items()},
         "timers_mpas_c1": {k: v[0] for k, v in timers_c1.items()},
@@ -446,6 +491,32 @@ def main(argv: Optional[List[str]] = None) -> int:
     L.append("\nO custo por campo supõe custo igual para todos os campos de um conector "
              "(SUPOSIÇÃO S6). O conector do NUOPC executa a lista inteira numa só "
              "operação, e o perfil do ESMF não separa os campos.\n")
+    L.append("## 4. Etapas do mediador em C1\n")
+    if etapas_med:
+        t_med = decomp["custo_med_s"] or 0.0
+        L.append("| Etapa | Tempo (s) | Chamadas | Por troca (s) | Fração do MED |")
+        L.append("| --- | ---: | ---: | ---: | ---: |")
+        for e in etapas_med:
+            fr = f"{100 * e['tempo_s'] / t_med:.1f} %" if t_med else "N/D"
+            L.append(f"| {e['regiao']} | {fmt(e['tempo_s'])} | {int(e['chamadas'])} | "
+                     f"{fmt(e['por_chamada_s'], 5)} | {fr} |")
+        soma = sum(e["tempo_s"] for e in etapas_med)
+        L.append(f"\nO restante do MED ({fmt(t_med - soma)} s) são as etapas só locais e o "
+                 "trabalho do NUOPC em torno da fase. Os tempos são os do PET mais lento de "
+                 "cada região, e por isso a soma é aproximada.\n")
+    else:
+        L.append("Sem regiões 'MED:' no perfil: o binário não tem a instrumentação do "
+                 "coupler_trace, ou C1 rodou sem ESMF_RUNTIME_PROFILE=ON.\n")
+    L.append("## 5. Interpolações por campo dentro do mediador em C1\n")
+    if interp:
+        L.append("| Rota | Campos (origem>destino) | Dentro de | Tempo (s) | Chamadas | Por chamada (s) |")
+        L.append("| --- | --- | --- | ---: | ---: | ---: |")
+        for e in interp:
+            L.append(f"| {e['rota']} | `{e['campos']}` | {e['dentro_de']} | {fmt(e['tempo_s'])} | "
+                     f"{int(e['chamadas'])} | {fmt(e['por_chamada_s'], 6)} |")
+        L.append("")
+    else:
+        L.append("Sem regiões 'regrid:' no perfil.\n")
     (saida / "custo_base.md").write_text("\n".join(L))
     print("\n".join(L))
     print(f"\n[saídas] {saida / 'custo_base.md'}, custo_base.json, custo_base_regioes.csv")
