@@ -1,0 +1,144 @@
+# Benchmark do custo base do acoplamento: C0 e C1
+
+INPE / CGCT / DIMNT, Grupo de Trabalho para Acoplamento de Modelos.
+MONAN-A 2.0 (MPAS 8.3.1) com MOM6 e SIS2, NUOPC/ESMF 8.9.1.
+
+Versão 0.1 (20/12/2026), primeira versão, ainda não executada na Jaci. As suposições que precisam ser conferidas na primeira execução estão marcadas como **S1** a **S7** (seção 6).
+
+## 1. Para que serve
+
+Antes de medir quanto custaria acrescentar um modelo de dinâmica de vegetação ao MONAN-Coupler, é preciso saber quanto custa o acoplamento que já existe. Este conjunto de scripts mede esse custo base com dois experimentos:
+
+| Experimento | O que roda | PETs | Pergunta |
+| --- | --- | --- | --- |
+| **C0** | MONAN-A sozinho (`atmosphere_model` autônomo, sem acoplador) | 128 | quanto custa a atmosfera sem nenhum acoplamento? |
+| **C1** | sistema acoplado MONAN-A + MOM6 + SIS2, concorrente, `split` | 128 + 20 + 4 = 152 | quanto custa o mesmo período com o acoplamento de produção? |
+
+A atmosfera tem o mesmo número de PETs nos dois (128). Assim a diferença entre eles não vem de outra decomposição da malha do MPAS, e sim do acoplamento: cap da atmosfera, mediador, conectores e espera pelo oceano.
+
+Os números de C1 servem depois de referência para o experimento com vegetação (C2), seja ela um componente novo do acoplador, seja ela parte do núcleo do MONAN-A.
+
+## 2. O que se mede e de onde vem
+
+```
+ C1, um passo de acoplamento (concorrente, 3600 s simulados)
+ ─────────────────────────────────────────────────────────────────────►  tempo
+ PET 0..127   │MED→MPAS│ MPAS: 60 passos de 60 s + cap (binning 1°) │ ...espera... │MPAS→MED│ MED │
+ PET 128..147 │MED→OCN │ OCN (MOM6)                                         │OCN→MED │ MED │
+ PET 148..151 │MED→ICE │ ICE (SIS2) │ ......... espera .....................│ICE→MED │ MED │
+              └─conectores─┘                                              └conectores┘ mediador
+                                                    (o MED roda em todos os 152 PETs)
+
+ C0, o mesmo período
+ PET 0..127   │ MPAS: 60 passos de 60 s │ MPAS: 60 passos │ ...
+```
+
+| Grandeza | Fonte | Ferramenta |
+| --- | --- | --- |
+| tempo de cada fase de componente e de conector, por PET e resumido | `ESMF_Profile.summary`, com `ESMF_RUNTIME_PROFILE=ON` | `extrai_custo_base.py` |
+| tempo de cálculo por componente, tempo parado e gargalo | `logs/PET*.esmApp.log` (pares `intro`/`extro`) | `tools/coupler/analisa_balanceamento_pets.py`, chamado pelo extrator |
+| campos de cada conector | relatório dos conectores no log do PET 0 (`conector MPAS -> MED: N campo(s)`, de `cpl_check.F90`) | `extrai_custo_base.py` |
+| tempo do MPAS por fase em C0 (e em C1) | tabela de timers no fim de `log.atmosphere.0000.out` | `extrai_custo_base.py` |
+| tempo de parede de C0 | `logs/c0_run.log` (linha `BENCH C0 ... parede_mpiexec_s=`) | `roda-c0-mpas.sh` |
+
+A decomposição que o extrator calcula:
+
+| Custo | Conta | Comentário |
+| --- | --- | --- |
+| sobrecusto total do acoplamento | parede(C1) − parede(C0) | inclui a espera pelo oceano, que é o gargalo hoje |
+| cap da atmosfera | Run do MPAS em C1 − `time integration` de C0 | binning para a grade de 1°, `inject_ocean_cells`, cópia de estados |
+| mediador | Run do MED em C1 | fluxos bulk NCAR, regrid interno, extrapolação |
+| cada conector | Run do `<A>-TO-<B>` em C1 | redistribuição e interpolação entre blocos de PETs |
+| por troca | custo ÷ número de chamadas | com `dt_coupling = 3600`, 24 trocas por dia |
+| por campo (estimado) | custo do conector por troca ÷ número de campos | ver S6 |
+
+**Exemplo de leitura (números ilustrativos, não medidos).** Se C0 levar 97 s, a atmosfera em C1 tiver 93 s de Run e o `time integration` de C0 for 84 s, o cap da atmosfera custa 93 − 84 = 9 s em 24 trocas, ou 0,375 s por troca. Se o conector `MPAS-TO-MED` levar 1,5 s em 24 trocas com 3 campos, cada campo custa cerca de 1,5 ÷ 24 ÷ 3 ≈ 0,021 s por troca. É esse custo por campo e por troca que permite estimar, depois, quanto custariam os campos que a vegetação traria (LAI, fração de vegetação, albedo, rugosidade, fluxos de carbono).
+
+## 3. Como usar
+
+Requisitos: um experimento acoplado que já roda na Jaci (o diretório de produção de 152 PETs), um `atmosphere_model` compilado com o alvo autônomo e `PRECISION=double` (o mesmo usado por `tools/atmos/roda-repro-mpas-standalone.sh`), a partição `x1.*.graph.info.part.128` e Python 3.7 ou mais novo.
+
+**Passo 1. Montar os dois diretórios.** Não altera o diretório da base.
+
+```bash
+B=$COUPLER_ROOT/tools/benchmark/custo-base
+bash $B/prepara-experimentos.sh --base /caminho/exp-152 --dest bench-custo-base \
+     --exe-c0 /caminho/MONAN-Model/atmosphere_model
+```
+
+O script lê o `nuopc.input` da base, confere `log_kind = 'multi'` e `log_level = 'info'` (necessários ao extrator), copia a configuração, liga por link simbólico o `INPUT/` e os arquivos grandes e grava `bench-custo-base/benchmark.info` com a revisão, os PETs e o número de passos. No `namelist.atmosphere` de C0 ele reescreve `config_start_time`, `config_run_duration` e `config_dt` para coincidirem com `start_date`, `stop_date` e `dt_atm` do `nuopc.input` (S1).
+
+**Passo 2. Rodar C0.**
+
+```bash
+cd bench-custo-base/C0
+bash $B/roda-c0-mpas.sh --npes 128
+```
+
+Gera `c0-mpas.pbs` (1 nó exclusivo, 128 ranks, mesmos módulos do `run_esmApp.jaci`), submete, espera o fim e confere que a tabela de timers saiu no `log.atmosphere.0000.out`.
+
+**Passo 3. Rodar C1 com o perfil do ESMF.**
+
+```bash
+cd ../C1
+bash $B/roda-c1-perfil.sh -n 152
+```
+
+Chama o `run/run_esmApp.jaci` sem alterá-lo. O `.pbs` que ele gera só repassa ao job as variáveis de `#PBS -v`; por isso o `roda-c1-perfil.sh` põe à frente no `PATH` um intermediário, `shim/qsub`, que insere no `.pbs` os `export ESMF_RUNTIME_PROFILE=ON` e `ESMF_RUNTIME_PROFILE_OUTPUT="TEXT SUMMARY"` antes de chamar o `qsub` verdadeiro. O bloco inserido fica marcado com `# BENCH-PERFIL` no `esmApp-integrado.pbs`, para conferência.
+
+**Passo 4. Extrair o custo.**
+
+```bash
+cd ..
+python3 $B/extrai_custo_base.py --bench .
+```
+
+Saídas em `bench-custo-base/`:
+
+| Arquivo | Conteúdo |
+| --- | --- |
+| `custo_base.md` | relatório com a decomposição, os componentes e os conectores |
+| `custo_base.json` | os mesmos números, para comparar com C2 |
+| `custo_base_regioes.csv` | todas as regiões do perfil do ESMF, com profundidade e região-mãe |
+| `C1/balanceamento_c1.txt` e `.json` | relatório do `analisa_balanceamento_pets.py` sobre C1 |
+
+**Repetições.** O tempo de um job na Jaci varia com a ocupação da rede. Para o benchmark, recomenda-se rodar C0 e C1 pelo menos três vezes cada, em diretórios separados (`--dest bench-custo-base-1`, `-2`, `-3`), e informar média e amplitude.
+
+## 4. Custo do próprio perfil
+
+O perfil do ESMF mede apenas as fases dos componentes e dos conectores, algumas centenas de regiões por passo, e o acréscimo esperado é pequeno. Para confirmar, compare o tempo de job de C1 com a referência sem perfil de 24/09/2026 (128 + 20 + 4, 158 s de job, `docs/uso-analisa-balanceamento.md`, seção 9.1). Diferença acima de alguns segundos indica que o perfil interfere, e nesse caso use `ESMF_RUNTIME_PROFILE_OUTPUT=SUMMARY` (sem os arquivos por PET).
+
+## 5. O que esta versão não mede
+
+| Lacuna | Por quê | Como resolver |
+| --- | --- | --- |
+| custo por campo dentro do **mediador** | o perfil do ESMF vê o MED como uma fase só; regrid interno, bulk NCAR e extrapolação não aparecem separados | regiões `ESMF_TraceRegionEnter`/`Exit` no código do mediador (alteração de código, a decidir) |
+| custo por campo **medido** nos conectores | o conector do NUOPC executa a lista inteira numa só operação | experimento com a lista de campos reduzida, ou aceitar a estimativa proporcional (S6) |
+| partes do cap da atmosfera (binning, `inject_ocean_cells`) | o cap é uma fase só no perfil | regiões de trace no cap (alteração de código, a decidir) |
+| custo de memória | fora do escopo desta versão | `qstat -x -f <job> \| grep resources_used.mem` nos dois jobs |
+
+## 6. Suposições a conferir
+
+| Id | Suposição | Onde | Como conferir |
+| --- | --- | --- | --- |
+| S1 | o MPAS autônomo integra exatamente o período do acoplado com `config_start_time` e `config_run_duration` reescritos, e a física é a mesma (só muda a origem da TSM: arquivo em C0, oceano em C1) | `prepara-experimentos.sh` | comparar o número de chamadas de `time integration` em C0 e em C1 |
+| S2 | a atmosfera de C0 (1 nó exclusivo, 128 ranks) e a de C1 (bloco de 128 PETs alinhado a nó pelo `run_esmApp.jaci`) disputam os mesmos recursos | `roda-c0-mpas.sh` | banner `TOPO` do `esmApp_run.log` de C1 e o `PBS_NODEFILE` de C0 |
+| S3 | o `.pbs` gerado pelo `run_esmApp.jaci` tem uma linha que começa com `exec bash` | `shim/qsub` | o intermediário para com erro se não tiver |
+| S4 | as regras de cópia (INPUT/ e arquivos de mais de 50 MB por link, demais diretórios vazios) bastam para o experimento rodar sem escrever na base | `prepara-experimentos.sh` | rodar C1 uma vez e conferir a data dos arquivos da base |
+| S5 | o `ESMF_Profile.summary` do ESMF 8.9.1 tem cabeçalho `Region ... Count ... Mean (s) ... Max (s) ...`, profundidade pela indentação, e as regiões dos componentes se chamam `[MPAS] RunPhase1`, `[MPAS-TO-MED] RunPhase1` etc.; `Max (s)` é o total do PET mais lento | `extrai_custo_base.py` | abrir o primeiro `ESMF_Profile.summary` real e o `custo_base_regioes.csv` |
+| S6 | todos os campos de um conector custam o mesmo (todos 2D, bilineares, entre o mesmo par de grades) | `extrai_custo_base.py` | listar os métodos no relatório dos conectores do PET 0 |
+| S7 | o `time integration` do MPAS em C1 é comparável ao de C0, apesar de o cap chamar o núcleo em blocos de 60 passos | `extrai_custo_base.py` | a tabela de timers do `log.atmosphere.0000.out` de C1 aparece em `custo_base.json` (`timers_mpas_c1`) |
+
+## 7. Arquivos
+
+| Arquivo | Papel |
+| --- | --- |
+| `prepara-experimentos.sh` | monta `C0/` e `C1/` a partir de um experimento que já roda |
+| `roda-c0-mpas.sh` | gera o `.pbs` de C0, submete e espera |
+| `roda-c1-perfil.sh` | roda C1 pelo `run_esmApp.jaci`, com o perfil do ESMF |
+| `shim/qsub` | insere o perfil no `.pbs` antes do `qsub` verdadeiro |
+| `extrai_custo_base.py` | lê C0 e C1 e escreve o relatório |
+
+## 8. Documentos relacionados
+
+`docs/uso-analisa-balanceamento.md`, para o tempo por componente e o gargalo. `docs/uso-plan-layout.md`, para a topologia de nós. `tools/atmos/roda-repro-mpas-standalone.sh`, para compilar e conferir o `atmosphere_model` autônomo. `docs/arquitetura-acoplamento.md`, seção 5, para onde um componente de vegetação entraria.
